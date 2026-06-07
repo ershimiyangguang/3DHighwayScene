@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html>
+<body style="margin: 0;">
+
+<!-- 画布 -->
+<canvas id="canvas" style="width:100vw;height:99vh;"></canvas>
+
+<!--顶点着色器-->
+<script id="vertex-shader-3d" type="x-shader/x-vertex">
+    attribute vec4 a_position;
+    attribute vec4 a_color;
+    attribute vec3 a_normal;
+    attribute vec2 a_texCoord;
+
+    uniform mat4 u_worldViewProjection;
+    uniform mat4 u_worldInverseTranspose;
+
+    varying vec4 v_color;
+    varying vec3 v_normal;
+    varying vec2 v_texCoord;
+
+    void main() {
+        gl_Position = u_worldViewProjection * a_position;
+        v_color = a_color;
+        v_normal = mat3(u_worldInverseTranspose) * a_normal;
+        v_texCoord = a_texCoord;
+    }
+</script>
+
+<!-- 片段着色器 -->
+<script  id="fragment-shader-3d" type="x-shader/x-fragment">
+    precision mediump float;
+
+    varying vec4 v_color;
+    varying vec3 v_normal;
+    varying vec2 v_texCoord;
+
+    uniform vec3 u_reverseLightDirection;
+    uniform vec4 u_color;
+    uniform vec3 u_ambientLight;
+    uniform sampler2D u_texture;
+    uniform bool u_useTexture;
+
+    void main() {
+        vec3 normal = normalize(v_normal);
+        float directionalLight = dot(normal, u_reverseLightDirection);
+        directionalLight = max(directionalLight, 0.0);
+        vec3 finalLight = u_ambientLight + directionalLight;
+        
+        vec4 finalColor = v_color;
+        if (u_useTexture) {
+            finalColor = mix(v_color, texture2D(u_texture, v_texCoord), 0.9);
+        }
+        finalColor.rgb *= finalLight;
+        gl_FragColor = finalColor;
+    }
+</script>
+
+<script src="https://webglfundamentals.org/webgl/resources/webgl-utils.js"></script>
+<script src="https://webglfundamentals.org/webgl/resources/m4.js"></script>
+
+<!-- 数学计算 -->
+<script>
+    // 角度转弧度
+    function degToRad(d) {
+        return d * Math.PI / 180;
+    }
+    function calculateTargetAngle(angle1, angle2, distance = 200) {
+        const projYZ = distance * Math.cos(angle1);
+        const x = projYZ * Math.sin(angle2);
+        const y = distance * Math.sin(angle1);
+        const z = projYZ * Math.cos(angle2);
+        return [x.toFixed(2), y.toFixed(2), z.toFixed(2)].map(Number);
+    }
+    // 计算变换矩阵（与参考代码矩阵顺序一致）
+    function computeMatrix(viewProjectionMatrix, translation, xRotation, yRotation) {
+        var worldMatrix = m4.translate(m4.identity(), translation[0], translation[1], translation[2]);
+        worldMatrix = m4.xRotate(worldMatrix, xRotation);
+        worldMatrix = m4.yRotate(worldMatrix, yRotation);
+        var worldViewProjectionMatrix = m4.multiply(viewProjectionMatrix, worldMatrix);
+        var worldInverseTransposeMatrix = m4.transpose(m4.inverse(worldMatrix));
+        return { worldViewProjectionMatrix, worldInverseTransposeMatrix };
+    }
+
+    // 纹理创建函数
+    function createTexture(gl, imageUrl, repeat = true) {
+        const texture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        
+        // 临时纹理
+        const tempImage = new ImageData(1, 1);
+        tempImage.data[0] = 255;
+        tempImage.data[1] = 255;
+        tempImage.data[2] = 255;
+        tempImage.data[3] = 255;
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, tempImage.data);
+        // 加载纹理图片
+        const image = new Image();
+        image.crossOrigin = "anonymous"; // 允许跨域
+        image.src = imageUrl;
+        image.onload = function() {
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+            // 纹理参数
+            if (repeat) {
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+            } else {
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            } 
+            // 启用mipmap
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.generateMipmap(gl.TEXTURE_2D); // 1024×1024支持mipmap
+        };
+        
+        return texture;
+    }
+</script>
+
+<!-- 物体生成 -->
+<script>
+    
+    // 立方体
+    function createCuboidWithVertexColorsBufferInfo(gl, width = 20, height = 20, depth = 20, color = [0.5, 0.5, 0.5, 1.0]) {
+        const colors = [];
+        for (var i = 0; i < 8; i++) {
+            colors.push(...color);
+        }
+        const halfWidth = width / 2;
+        const halfHeight = height / 2;
+        const halfDepth = depth / 2;
+        const positions = [
+            -halfWidth, -halfHeight, halfDepth,
+            halfWidth, -halfHeight, halfDepth,
+            halfWidth,  halfHeight, halfDepth,
+            -halfWidth,  halfHeight, halfDepth,
+            -halfWidth, -halfHeight, -halfDepth,
+            halfWidth, -halfHeight, -halfDepth,
+            halfWidth,  halfHeight, -halfDepth,
+            -halfWidth,  halfHeight, -halfDepth,
+        ];
+        const indices = [
+            0, 1, 2, 0, 2, 3,
+            4, 7, 6, 4, 6, 5,
+            4, 0, 3, 4, 3, 7,
+            5, 2, 1, 5, 6, 2,
+            3, 2, 6, 3, 6, 7,
+            0, 4, 7, 0, 7, 3
+        ];
+
+        const v = [
+            [-1, -1,  1],
+            [ 1, -1,  1],
+            [ 1,  1,  1],
+            [-1,  1,  1],
+            [-1, -1, -1], 
+            [ 1, -1, -1],
+            [ 1,  1, -1],
+            [-1,  1, -1],
+        ];
+        const normalAcc = v.map(_ => [0,0,0]);
+        for (let i = 0; i < indices.length; i += 3) {
+            const i0 = indices[i];
+            const i1 = indices[i+1];
+            const i2 = indices[i+2];
+            const p0 = v[i0];
+            const p1 = v[i1];
+            const p2 = v[i2];
+            const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+            const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
+            let nx = uy * vz - uz * vy;
+            let ny = uz * vx - ux * vz;
+            let nz = ux * vy - uy * vx;
+            const len = Math.hypot(nx, ny, nz);
+            nx /= len; ny /= len; nz /= len;
+            normalAcc[i0][0] += nx; normalAcc[i0][1] += ny; normalAcc[i0][2] += nz;
+            normalAcc[i1][0] += nx; normalAcc[i1][1] += ny; normalAcc[i1][2] += nz;
+            normalAcc[i2][0] += nx; normalAcc[i2][1] += ny; normalAcc[i2][2] += nz;
+        }
+        const normals = new Float32Array(24);
+        for (let i = 0; i < 8; ++i) {
+            const n = normalAcc[i];
+            const len = Math.hypot(n[0], n[1], n[2]) || 1;
+            normals[i*3]   = n[0]/len;
+            normals[i*3+1] = n[1]/len;
+            normals[i*3+2] = n[2]/len;
+        }
+        // 缓冲区
+        const positionBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(positions), gl.STATIC_DRAW);
+        const colorBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, colorBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(colors), gl.STATIC_DRAW);
+        const indexBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+        const normalBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, normalBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(normals), gl.STATIC_DRAW);
+
+        return {
+            attribs: {
+                a_position: { buffer: positionBuffer, size: 3, type: gl.FLOAT, normalized: false, stride: 0, offset: 0 },
+                a_color: { buffer: colorBuffer, size: 4, type: gl.FLOAT, normalized: false, stride: 0, offset: 0 },
+                a_normal: { buffer: normalBuffer, size: 3, type: gl.FLOAT, normalized: false, stride: 0, offset: 0 },
+            },
+            indices: indexBuffer,
+            numElements: indices.length,
+            elementType: gl.UNSIGNED_SHORT,
+        };
+    }
+
+    // 带纹理的立方体
+    function createTexturedCuboidBufferInfo(gl, width = 20, height = 20, depth = 20, color = [0.5, 0.5, 0.5, 1.0], texScale = [1.0, 1.0]) {
+        const baseBufferInfo = createCuboidWithVertexColorsBufferInfo(gl, width, height, depth, color);
+        
+        // 纹理坐标
+        const texCoords = [
+            0, 0, texScale[0], 0, texScale[0], texScale[1], 0, texScale[1],0, texScale[1],0, texScale[1],
+            0, 0, texScale[0], 0, texScale[0], texScale[1], 0, texScale[1],0, texScale[1],0, texScale[1],
+            0, 0, texScale[1], 0, texScale[1], texScale[0], 0, texScale[0],0, texScale[1],0, texScale[1],
+            0, 0, texScale[1], 0, texScale[1], texScale[0], 0, texScale[0],0, texScale[1],0, texScale[1],
+            0, 0, texScale[0], 0, texScale[0], texScale[1], 0, 0, texScale[0], texScale[1], 0, texScale[1],
+            0, 0, texScale[0], 0, texScale[0], texScale[1], 0, texScale[1],0, texScale[1],0, texScale[1],
+        ];
+        
+        const texCoordBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, texCoordBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(texCoords), gl.STATIC_DRAW);
+        
+        // 添加纹理坐标属性
+        baseBufferInfo.attribs.a_texCoord = {
+            buffer: texCoordBuffer, size: 2, type: gl.FLOAT, normalized: false, stride: 0, offset: 0
+        };
+        
+        return baseBufferInfo;
+    }
+
+    // 圆锥体
+    function createConeWithVertexColorsBufferInfo(gl, baseRadius = 10, height = 20, subdivisions = 12, color = [0.5, 0.5, 1.0, 1.0]) {
+        subdivisions = Math.max(Math.floor(subdivisions), 3);
+        baseRadius = Math.max(baseRadius, 0.01);
+        height = Math.max(height, 0.01);
+        const colors = [];
+        colors.push(...color);
+        const positions = [];
+        const apexX = 0;
+        const apexY = height / 2;
+        const apexZ = 0;
+        positions.push(apexX, apexY, apexZ);
+        const baseY = -height / 2;
+        for (let i = 0; i < subdivisions; i++) {
+            const angle = (i / subdivisions) * 2 * Math.PI;
+            const x = baseRadius * Math.cos(angle);
+            const z = baseRadius * Math.sin(angle);
+            positions.push(x, baseY, z);
+            colors.push(...color);
+        }
+        const centerX = 0;
+        const centerZ = 0;
+        positions.push(centerX, baseY, centerZ);
+        colors.push(...color);
+        const indices = [];
+        const apexIndex = 0;
+        const centerIndex = subdivisions + 1;
+        for (let i = 0; i < subdivisions; i++) {
+            const circumIndex = i + 1;
+            const nextCircumIndex = (i + 1) % subdivisions + 1;
+            indices.push(apexIndex, nextCircumIndex, circumIndex);
+        }
+        for (let i = 0; i < subdivisions; i++) {
+            const circumIndex = i + 1;
+            const nextCircumIndex = (i + 1) % subdivisions + 1;
+            indices.push(centerIndex, circumIndex, nextCircumIndex);
+        }
+
+        // 平滑法向量
+        const vertexCount = subdivisions + 2;
+        const normalAccumulator = Array.from({ length: vertexCount }, () => [0, 0, 0]);
+        for (let i = 0; i < indices.length; i += 3) {
+            const i0 = indices[i];
+            const i1 = indices[i + 1];
+            const i2 = indices[i + 2];
+            const p0 = [positions[i0 * 3], positions[i0 * 3 + 1], positions[i0 * 3 + 2]];
+            const p1 = [positions[i1 * 3], positions[i1 * 3 + 1], positions[i1 * 3 + 2]];
+            const p2 = [positions[i2 * 3], positions[i2 * 3 + 1], positions[i2 * 3 + 2]];
+            const ux = p1[0] - p0[0];
+            const uy = p1[1] - p0[1];
+            const uz = p1[2] - p0[2];
+            const vx = p2[0] - p0[0];
+            const vy = p2[1] - p0[1];
+            const vz = p2[2] - p0[2];
+            let nx = uy * vz - uz * vy;
+            let ny = uz * vx - ux * vz;
+            let nz = ux * vy - uy * vx;
+            const len = Math.hypot(nx, ny, nz) || 1;
+            nx /= len; ny /= len; nz /= len;
+            normalAccumulator[i0][0] += nx; normalAccumulator[i0][1] += ny; normalAccumulator[i0][2] += nz;
+            normalAccumulator[i1][0] += nx; normalAccumulator[i1][1] += ny; normalAccumulator[i1][2] += nz;
+            normalAccumulator[i2][0] += nx; normalAccumulator[i2][1] += ny; normalAccumulator[i2][2] += nz;
+        }
+        const normals = new Float32Array(vertexCount * 3);
+        for (let i = 0; i < vertexCount; i++) {
+            const [nx, ny, nz] = normalAccumulator[i];
+            const len = Math.hypot(nx, ny, nz) || 1;
+            normals[i * 3] = nx / len;
+            normals[i * 3 + 1] = ny / len;
+            normals[i * 3 + 2] = nz / len;
+        }
+
+        const positionBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(positions), gl.STATIC_DRAW);
+        const colorBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, colorBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(colors), gl.STATIC_DRAW);
+        const indexBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+        const normalBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, normalBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, normals, gl.STATIC_DRAW);
+
+        return {
+            attribs: {
+                a_position: { buffer: positionBuffer, size: 3, type: gl.FLOAT, normalized: false, stride: 0, offset: 0 },
+                a_color: { buffer: colorBuffer, size: 4, type: gl.FLOAT, normalized: false, stride: 0, offset: 0 },
+                a_normal: { buffer: normalBuffer, size: 3, type: gl.FLOAT, normalized: false, stride: 0, offset: 0 },
+            },
+            indices: indexBuffer,
+            numElements: indices.length,
+            elementType: gl.UNSIGNED_SHORT,
+        };
+    }
+
+    // 带纹理的圆锥体
+    function createTexturedConeBufferInfo(gl, baseRadius = 10, height = 20, subdivisions = 12, color = [1.0, 1.0, 1.0, 1.0]) {
+        const baseBufferInfo = createConeWithVertexColorsBufferInfo(gl, baseRadius, height, subdivisions, color);
+        
+        // 纹理坐标
+        const texCoords = [];
+        texCoords.push(0, 0);
+        for (let i = 0; i < subdivisions; i++) {
+            const angle = (i / subdivisions) * 2 * Math.PI;
+            const u = Math.cos(angle); // 极坐标转纹理坐标
+            const v = Math.sin(angle);
+            texCoords.push(u, v);
+        }
+        texCoords.push(0, 0);
+        
+        const texCoordBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, texCoordBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(texCoords), gl.STATIC_DRAW);
+        
+        // 添加纹理坐标属性
+        baseBufferInfo.attribs.a_texCoord = {
+            buffer: texCoordBuffer, size: 2, type: gl.FLOAT, normalized: false, stride: 0, offset: 0
+        };
+        
+        return baseBufferInfo;
+    }
+
+    // 天空立方体（面朝内）
+    function createInnerCuboidWithVertexColorsBufferInfo(gl, width = 20, height = 20, depth = 20, color = [0.5, 0.5, 0.5, 1.0]) {
+        const colors = [];
+        for (var i = 0; i < 8; i++) {
+            colors.push(...color);
+        }
+        const halfWidth = width / 2;
+        const halfHeight = height / 2;
+        const halfDepth = depth / 2;
+        const positions = [
+            -halfWidth, -halfHeight, halfDepth,
+            halfWidth, -halfHeight, halfDepth,
+            halfWidth,  halfHeight, halfDepth,
+            -halfWidth,  halfHeight, halfDepth,
+            -halfWidth, -halfHeight, -halfDepth,
+            halfWidth, -halfHeight, -halfDepth,
+            halfWidth,  halfHeight, -halfDepth,
+            -halfWidth,  halfHeight, -halfDepth,
+        ];
+        const indices = [
+            0, 2, 1, 0, 3, 2,
+            4, 6, 7, 4, 5, 6,
+            4, 3, 0, 4, 7, 3,
+            5, 1, 2, 5, 2, 6,
+            3, 6, 2, 3, 7, 6,
+            0, 7, 4, 0, 3, 7
+        ];
+        const normals = [];
+        for (var i = 0; i < 8; i++) {
+            normals.push(...m4.normalize([2, 1, 0]));
+        }
+
+        const positionBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(positions), gl.STATIC_DRAW);
+        const colorBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, colorBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(colors), gl.STATIC_DRAW);
+        const indexBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+        const normalBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, normalBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(normals), gl.STATIC_DRAW);
+
+        return {
+            attribs: {
+                a_position: { buffer: positionBuffer, size: 3, type: gl.FLOAT, normalized: false, stride: 0, offset: 0 },
+                a_color: { buffer: colorBuffer, size: 4, type: gl.FLOAT, normalized: false, stride: 0, offset: 0 },
+                a_normal: { buffer: normalBuffer, size: 3, type: gl.FLOAT, normalized: false, stride: 0, offset: 0 },
+            },
+            indices: indexBuffer,
+            numElements: indices.length,
+            elementType: gl.UNSIGNED_SHORT,
+        };
+    }
+</script>
+
+<!-- 绘制 -->
+<script>
+    "use strict";
+
+    var gl = document.querySelector("#canvas").getContext("webgl");
+    var programInfo = webglUtils.createProgramInfo(gl, ["vertex-shader-3d", "fragment-shader-3d"]);
+    var aspect = gl.canvas.clientWidth / gl.canvas.clientHeight;
+    var fieldOfViewRadians = degToRad(60);
+    var zNear = 1;
+    var zFar = 18000;
+    var cameraPosition = [0, 170, 0];
+    var angle1 = 0;
+    var angle2 = 180;
+    var up = [0, 1, 0];
+
+    // 图片纹理
+    const grassTexture = createTexture(gl, 'https://d00.paixin.com/thumbs/1016676/40187643/staff_1024.jpg', true);
+    const crownTexture = createTexture(gl, 'https://d00.paixin.com/thumbs/1427101/42623787/staff_1024.jpg', true);
+
+    const textureLocation = gl.getUniformLocation(programInfo.program, "u_texture");
+    const useTextureLocation = gl.getUniformLocation(programInfo.program, "u_useTexture");
+    const reverseLightDirectionLocation = gl.getUniformLocation(programInfo.program, "u_reverseLightDirection");
+    const ambientLightLocation = gl.getUniformLocation(programInfo.program, "u_ambientLight");
+
+    // 物体缓冲信息
+    const skyBufferInfo = createInnerCuboidWithVertexColorsBufferInfo(gl, 20000, 20000, 20000, [0.4, 0.75, 1.0, 1]);
+    const roadBufferInfo = createCuboidWithVertexColorsBufferInfo(gl, 500, 20, 80000, [0.4, 0.4, 0.4, 1]); // 无纹理
+    const roadlineBufferInfo = createCuboidWithVertexColorsBufferInfo(gl, 20, 20, 80000, [1.0, 0.8, 0.0, 1]); // 无纹理
+    const grassBufferInfo = createTexturedCuboidBufferInfo(gl, 20000, 20, 80000, [0.133, 0.8, 0.133, 1], [80, 320]); // 纹理缩放适配
+    const trunkBufferInfo = createCuboidWithVertexColorsBufferInfo(gl, 50, 120, 50, [0.396, 0.263, 0.129, 1]); // 无纹理
+    const crownBufferInfo = createTexturedConeBufferInfo(gl, 150, 500, 12, [0.8, 0.9, 0.8, 1.0]); // 顶点色调浅，避免覆盖纹理
+
+    // 物体uniforms
+    var skyUniforms = { u_color: [1, 1, 1, 1], u_worldViewProjection: m4.identity(), u_worldInverseTranspose: m4.identity() };
+    var roadUniforms = { u_color: [1, 1, 1, 1], u_worldViewProjection: m4.identity(), u_worldInverseTranspose: m4.identity() };
+    var roadlineUniforms = { u_color: [1, 1, 1, 1], u_worldViewProjection: m4.identity(), u_worldInverseTranspose: m4.identity() };
+    var grassUniforms = { u_color: [1, 1, 1, 1], u_worldViewProjection: m4.identity(), u_worldInverseTranspose: m4.identity() };
+    var trunkUniforms = { u_color: [1, 1, 1, 1], u_worldViewProjection: m4.identity(), u_worldInverseTranspose: m4.identity() };
+    var crownUniforms = { u_color: [1, 1, 1, 1], u_worldViewProjection: m4.identity(), u_worldInverseTranspose: m4.identity() };
+
+    // 物体位置
+    var skyTranslation = [0, 170, 0];
+    var roadTranslation = [0, 0, 0];
+    var roadlineTranslation = [0, 1, 0];
+    var grassTranslation = [0, -1, 0];
+
+    requestAnimationFrame(drawScene);
+
+    function drawScene(time) {
+        // 画布适配
+        webglUtils.resizeCanvasToDisplaySize(gl.canvas);
+        gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+        gl.enable(gl.CULL_FACE);
+        gl.enable(gl.DEPTH_TEST);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.useProgram(programInfo.program);
+
+        // 相机矩阵
+        var projectionMatrix = m4.perspective(fieldOfViewRadians, aspect, zNear, zFar);
+        var targetAngle = calculateTargetAngle(degToRad(angle1), degToRad(angle2));
+        var target = targetAngle.map((item, index) => item + cameraPosition[index]);
+        var cameraMatrix = m4.lookAt(cameraPosition, target, up);
+        var viewMatrix = m4.inverse(cameraMatrix);
+        var viewProjectionMatrix = m4.multiply(projectionMatrix, viewMatrix);
+
+        // 光照
+        gl.uniform3fv(reverseLightDirectionLocation, m4.normalize([2, 1, 0]));
+        gl.uniform3fv(ambientLightLocation, [0.4, 0.4, 0.4]); // 适当提高环境光，纹理更清晰
+
+        // 天空
+        webglUtils.setBuffersAndAttributes(gl, programInfo, skyBufferInfo);
+        var skyMatrix = computeMatrix(viewProjectionMatrix, skyTranslation, 0, 0);
+        skyUniforms.u_worldViewProjection = skyMatrix.worldViewProjectionMatrix;
+        skyUniforms.u_worldInverseTranspose = skyMatrix.worldInverseTransposeMatrix;
+        webglUtils.setUniforms(programInfo, skyUniforms);
+        gl.uniform1i(useTextureLocation, false);
+        gl.drawElements(gl.TRIANGLES, skyBufferInfo.numElements, skyBufferInfo.elementType, 0);
+
+        // 道路
+        webglUtils.setBuffersAndAttributes(gl, programInfo, roadBufferInfo);
+        var roadMatrix = computeMatrix(viewProjectionMatrix, roadTranslation, 0, 0);
+        roadUniforms.u_worldViewProjection = roadMatrix.worldViewProjectionMatrix;
+        roadUniforms.u_worldInverseTranspose = roadMatrix.worldInverseTransposeMatrix;
+        webglUtils.setUniforms(programInfo, roadUniforms);
+        gl.uniform1i(useTextureLocation, false);
+        gl.drawElements(gl.TRIANGLES, roadBufferInfo.numElements, roadBufferInfo.elementType, 0);
+
+        // 道路线
+        webglUtils.setBuffersAndAttributes(gl, programInfo, roadlineBufferInfo);
+        var roadlineMatrix = computeMatrix(viewProjectionMatrix, roadlineTranslation, 0, 0);
+        roadlineUniforms.u_worldViewProjection = roadlineMatrix.worldViewProjectionMatrix;
+        roadlineUniforms.u_worldInverseTranspose = roadlineMatrix.worldInverseTransposeMatrix;
+        webglUtils.setUniforms(programInfo, roadlineUniforms);
+        gl.uniform1i(useTextureLocation, false);
+        gl.drawElements(gl.TRIANGLES, roadlineBufferInfo.numElements, roadlineBufferInfo.elementType, 0);
+
+        // 草地
+        webglUtils.setBuffersAndAttributes(gl, programInfo, grassBufferInfo);
+        var grassMatrix = computeMatrix(viewProjectionMatrix, grassTranslation, 0, 0);
+        grassUniforms.u_worldViewProjection = grassMatrix.worldViewProjectionMatrix;
+        grassUniforms.u_worldInverseTranspose = grassMatrix.worldInverseTransposeMatrix;
+        webglUtils.setUniforms(programInfo, grassUniforms);
+        gl.uniform1i(useTextureLocation, true);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, grassTexture);
+        gl.uniform1i(textureLocation, 0);
+        gl.drawElements(gl.TRIANGLES, grassBufferInfo.numElements, grassBufferInfo.elementType, 0);
+
+        // 树干
+        for (var i = 0;i < 200;i++) {
+            var trunkTranslation = [600, 60, 40000 - 800 * i];
+            webglUtils.setBuffersAndAttributes(gl, programInfo, trunkBufferInfo);
+            var trunkMatrix = computeMatrix(viewProjectionMatrix, trunkTranslation, 0, 0);
+            trunkUniforms.u_worldViewProjection = trunkMatrix.worldViewProjectionMatrix;
+            trunkUniforms.u_worldInverseTranspose = trunkMatrix.worldInverseTransposeMatrix;
+            webglUtils.setUniforms(programInfo, trunkUniforms);
+            gl.uniform1i(useTextureLocation, false);
+            gl.drawElements(gl.TRIANGLES, trunkBufferInfo.numElements, trunkBufferInfo.elementType, 0);
+        }
+        for (var i = 0;i < 200;i++) {
+            var trunkTranslation = [-600, 60, 40000 - 800 * i];
+            webglUtils.setBuffersAndAttributes(gl, programInfo, trunkBufferInfo);
+            var trunkMatrix = computeMatrix(viewProjectionMatrix, trunkTranslation, 0, 0);
+            trunkUniforms.u_worldViewProjection = trunkMatrix.worldViewProjectionMatrix;
+            trunkUniforms.u_worldInverseTranspose = trunkMatrix.worldInverseTransposeMatrix;
+            webglUtils.setUniforms(programInfo, trunkUniforms);
+            gl.uniform1i(useTextureLocation, false);
+            gl.drawElements(gl.TRIANGLES, trunkBufferInfo.numElements, trunkBufferInfo.elementType, 0);
+        }
+
+        // 树冠
+        for (var i = 0;i < 200;i++) {
+            var crownTranslation = [600, 350, 40000 - 800 * i];
+            webglUtils.setBuffersAndAttributes(gl, programInfo, crownBufferInfo);
+            var crownMatrix = computeMatrix(viewProjectionMatrix, crownTranslation, 0, 0);
+            crownUniforms.u_worldViewProjection = crownMatrix.worldViewProjectionMatrix;
+            crownUniforms.u_worldInverseTranspose = crownMatrix.worldInverseTransposeMatrix;
+            webglUtils.setUniforms(programInfo, crownUniforms);
+            gl.uniform1i(useTextureLocation, true);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, crownTexture);
+            gl.uniform1i(textureLocation, 0);
+            gl.drawElements(gl.TRIANGLES, crownBufferInfo.numElements, crownBufferInfo.elementType, 0);
+        }
+        for (var i = 0;i < 200;i++) {
+            var crownTranslation = [-600, 350, 40000 - 800 * i];
+            webglUtils.setBuffersAndAttributes(gl, programInfo, crownBufferInfo);
+            var crownMatrix = computeMatrix(viewProjectionMatrix, crownTranslation, 0, 0);
+            crownUniforms.u_worldViewProjection = crownMatrix.worldViewProjectionMatrix;
+            crownUniforms.u_worldInverseTranspose = crownMatrix.worldInverseTransposeMatrix;
+            webglUtils.setUniforms(programInfo, crownUniforms);
+            gl.uniform1i(useTextureLocation, true);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, crownTexture);
+            gl.uniform1i(textureLocation, 0);
+            gl.drawElements(gl.TRIANGLES, crownBufferInfo.numElements, crownBufferInfo.elementType, 0);
+        }
+
+        requestAnimationFrame(drawScene);
+    }
+</script>
+
+<!-- 控制 -->
+<script>
+    document.addEventListener("keydown", function(event) {
+        const angle2Rad = degToRad(angle2);
+        const forwardZ = Math.cos(angle2Rad);
+        const forwardX = Math.sin(angle2Rad);
+        const leftX = -forwardZ;
+        const leftZ = forwardX;
+        const moveSpeed = 25;
+        if (event.keyCode === 65) { // A：左移
+            cameraPosition[0] -= leftX * moveSpeed;
+            cameraPosition[2] -= leftZ * moveSpeed;
+            skyTranslation[0] -= leftX * moveSpeed;
+            skyTranslation[2] -= leftZ * moveSpeed;
+        } else if (event.keyCode === 68) { // D：右移
+            cameraPosition[0] += leftX * moveSpeed;
+            cameraPosition[2] += leftZ * moveSpeed;
+            skyTranslation[0] += leftX * moveSpeed;
+            skyTranslation[2] += leftZ * moveSpeed;
+        } else if (event.keyCode === 83) { // S：后退
+            cameraPosition[0] -= forwardX * moveSpeed;
+            cameraPosition[2] -= forwardZ * moveSpeed;
+            skyTranslation[0] -= forwardX * moveSpeed;
+            skyTranslation[2] -= forwardZ * moveSpeed;
+        } else if (event.keyCode === 87) { // W：前进
+            cameraPosition[0] += forwardX * moveSpeed;
+            cameraPosition[2] += forwardZ * moveSpeed;
+            skyTranslation[0] += forwardX * moveSpeed;
+            skyTranslation[2] += forwardZ * moveSpeed;
+        } else if (event.keyCode === 73) { // I：上仰
+            angle1 = Math.min(angle1 + 3, 89);
+        } else if (event.keyCode === 75) { // K：下俯
+            angle1 = Math.max(angle1 - 3, -89);
+        } else if (event.keyCode === 74) { // J：左转
+            angle2 = (angle2 + 3) % 360;
+        } else if (event.keyCode === 76) { // L：右转
+            angle2 = (angle2 - 3 + 360) % 360;
+        }
+    });
+</script>
+
+</body>
+</html>
